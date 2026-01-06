@@ -17,14 +17,13 @@ import { elementId } from "src/utils/elementId";
 import { schema } from "./schema";
 import { useUIState } from "src/useUIState";
 import { setEditorState, useEditorStates } from "src/state/useEditorState";
-import { focusPage } from "components/Pages";
+import { focusPage } from "src/utils/focusPage";
 import { v7 } from "uuid";
 import { scanIndex } from "src/replicache/utils";
 import { indent, outdent } from "src/utils/list-operations";
 import { getBlocksWithType } from "src/hooks/queries/useBlocks";
 import { isTextBlock } from "src/utils/isTextBlock";
 import { UndoManager } from "src/undoManager";
-
 type PropsRef = RefObject<
   BlockProps & {
     entity_set: { set: string };
@@ -35,7 +34,7 @@ export const TextBlockKeymap = (
   propsRef: PropsRef,
   repRef: RefObject<Replicache<ReplicacheMutators> | null>,
   um: UndoManager,
-  multiLine?: boolean,
+  openMentionAutocomplete: () => void,
 ) =>
   ({
     "Meta-b": toggleMark(schema.marks.strong),
@@ -138,19 +137,17 @@ export const TextBlockKeymap = (
       ),
     "Shift-Backspace": backspace(propsRef, repRef),
     Enter: (state, dispatch, view) => {
-      if (multiLine && state.doc.content.size - state.selection.anchor > 1)
-        return false;
-      return um.withUndoGroup(() =>
-        enter(propsRef, repRef)(state, dispatch, view),
-      );
+      return um.withUndoGroup(() => {
+        return enter(propsRef, repRef)(state, dispatch, view);
+      });
     },
     "Shift-Enter": (state, dispatch, view) => {
-      if (multiLine) {
-        return baseKeymap.Enter(state, dispatch, view);
+      // Insert a hard break
+      let hardBreak = schema.nodes.hard_break.create();
+      if (dispatch) {
+        dispatch(state.tr.replaceSelectionWith(hardBreak).scrollIntoView());
       }
-      return um.withUndoGroup(() =>
-        enter(propsRef, repRef)(state, dispatch, view),
-      );
+      return true;
     },
     "Ctrl-Enter": CtrlEnter(propsRef, repRef),
     "Meta-Enter": CtrlEnter(propsRef, repRef),

@@ -211,6 +211,11 @@
 
   /* END GLOBAL STYLING */
 }
+
+img {
+  font-size: 0;
+}
+
 button:hover {
   cursor: pointer;
 }
@@ -295,6 +300,30 @@ pre.shiki {
   background-color: transparent;
 }
 
+.ProseMirror .atMention.ProseMirror-selectednode,
+.ProseMirror .didMention.ProseMirror-selectednode {
+  @apply text-accent-contrast;
+  @apply px-0.5;
+  @apply -mx-[3px]; /* extra px to account for the border*/
+  @apply -my-px; /*to account for the border*/
+  @apply rounded-[4px];
+  @apply box-decoration-clone;
+  background-color: rgba(var(--accent-contrast), 0.2);
+  border: 1px solid rgba(var(--accent-contrast), 1);
+}
+
+.mention {
+  @apply cursor-pointer;
+  @apply text-accent-contrast;
+  @apply px-0.5;
+  @apply -mx-[3px];
+  @apply -my-px; /*to account for the border*/
+  @apply rounded-[4px];
+  @apply box-decoration-clone;
+  background-color: rgba(var(--accent-contrast), 0.2);
+  border: 1px solid transparent;
+}
+
 .multiselected:focus-within .selection-highlight {
   background-color: transparent;
 }
@@ -339,6 +368,7 @@ pre.shiki {
   @apply focus-within:outline-offset-1;
 
   @apply disabled:border-border-light;
+  @apply disabled:hover:border-border-light;
   @apply disabled:bg-border-light;
   @apply disabled:text-tertiary;
 }
@@ -413,6 +443,8 @@ pre.shiki {
   outline: none !important;
   cursor: pointer;
   background-color: transparent;
+  display: flex;
+  gap: 0.5rem;
 
   :hover {
     text-decoration: none !important;

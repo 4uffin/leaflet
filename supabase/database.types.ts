@@ -556,7 +556,7 @@ export type Database = {
           atp_did?: string | null
           created_at?: string
           email?: string | null
-          home_page: string
+          home_page?: string
           id?: string
           interface_state?: Json | null
         }
@@ -580,6 +580,8 @@ export type Database = {
       }
       leaflets_in_publications: {
         Row: {
+          archived: boolean | null
+          cover_image: string | null
           description: string
           doc: string | null
           leaflet: string
@@ -587,6 +589,8 @@ export type Database = {
           title: string
         }
         Insert: {
+          archived?: boolean | null
+          cover_image?: string | null
           description?: string
           doc?: string | null
           leaflet: string
@@ -594,6 +598,8 @@ export type Database = {
           title?: string
         }
         Update: {
+          archived?: boolean | null
+          cover_image?: string | null
           description?: string
           doc?: string | null
           leaflet?: string
@@ -621,6 +627,48 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "publications"
             referencedColumns: ["uri"]
+          },
+        ]
+      }
+      leaflets_to_documents: {
+        Row: {
+          cover_image: string | null
+          created_at: string
+          description: string
+          document: string
+          leaflet: string
+          title: string
+        }
+        Insert: {
+          cover_image?: string | null
+          created_at?: string
+          description?: string
+          document: string
+          leaflet: string
+          title?: string
+        }
+        Update: {
+          cover_image?: string | null
+          created_at?: string
+          description?: string
+          document?: string
+          leaflet?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "leaflets_to_documents_document_fkey"
+            columns: ["document"]
+            isOneToOne: false
+            referencedRelation: "documents"
+            referencedColumns: ["uri"]
+          },
+          {
+            foreignKeyName: "leaflets_to_documents_leaflet_fkey"
+            columns: ["leaflet"]
+            isOneToOne: false
+            referencedRelation: "permission_tokens"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -688,16 +736,19 @@ export type Database = {
       }
       permission_token_on_homepage: {
         Row: {
+          archived: boolean | null
           created_at: string
           identity: string
           token: string
         }
         Insert: {
+          archived?: boolean | null
           created_at?: string
           identity: string
           token: string
         }
         Update: {
+          archived?: boolean | null
           created_at?: string
           identity?: string
           token?: string
@@ -1067,6 +1118,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      create_identity_homepage: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
       get_facts: {
         Args: {
           root: string
@@ -1112,6 +1167,15 @@ export type Database = {
           client_group_id: string
         }
         Returns: Database["public"]["CompositeTypes"]["pull_result"]
+      }
+      search_tags: {
+        Args: {
+          search_query: string
+        }
+        Returns: {
+          name: string
+          document_count: number
+        }[]
       }
     }
     Enums: {

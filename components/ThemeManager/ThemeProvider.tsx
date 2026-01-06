@@ -1,20 +1,19 @@
 "use client";
 
-import {
-  createContext,
-  CSSProperties,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, CSSProperties, useContext, useEffect } from "react";
+
+// Context for cardBorderHidden
+export const CardBorderHiddenContext = createContext<boolean>(false);
+
+export function useCardBorderHiddenContext() {
+  return useContext(CardBorderHiddenContext);
+}
 import {
   colorToString,
   useColorAttribute,
   useColorAttributeNullable,
 } from "./useColorAttribute";
 import { Color as AriaColor, parseColor } from "react-aria-components";
-import { parse, contrastLstar, ColorSpace, sRGB } from "colorjs.io/fn";
 
 import { useEntity } from "src/replicache";
 import { useLeafletPublicationData } from "components/PageSWRDataProvider";
@@ -23,34 +22,7 @@ import {
   PublicationThemeProvider,
 } from "./PublicationThemeProvider";
 import { PubLeafletPublication } from "lexicons/api";
-
-type CSSVariables = {
-  "--bg-leaflet": string;
-  "--bg-page": string;
-  "--primary": string;
-  "--accent-1": string;
-  "--accent-2": string;
-  "--accent-contrast": string;
-  "--highlight-1": string;
-  "--highlight-2": string;
-  "--highlight-3": string;
-};
-
-// define the color defaults for everything
-export const ThemeDefaults = {
-  "theme/page-background": "#FDFCFA",
-  "theme/card-background": "#FFFFFF",
-  "theme/primary": "#272727",
-  "theme/highlight-1": "#FFFFFF",
-  "theme/highlight-2": "#EDD280",
-  "theme/highlight-3": "#FFCDC3",
-
-  //everywhere else, accent-background = accent-1 and accent-text = accent-2.
-  // we just need to create a migration pipeline before we can change this
-  "theme/accent-text": "#FFFFFF",
-  "theme/accent-background": "#0000FF",
-  "theme/accent-contrast": "#0000FF",
-};
+import { getColorContrast } from "./themeUtils";
 
 // define a function to set an Aria Color to a CSS Variable in RGB
 function setCSSVariableToColor(
@@ -73,7 +45,7 @@ export function ThemeProvider(props: {
   return (
     <PublicationThemeProvider
       {...props}
-      record={pub.publications?.record as PubLeafletPublication.Record}
+      theme={(pub.publications?.record as PubLeafletPublication.Record)?.theme}
       pub_creator={pub.publications?.identity_did}
     />
   );
@@ -88,10 +60,11 @@ export function LeafletThemeProvider(props: {
 }) {
   let bgLeaflet = useColorAttribute(props.entityID, "theme/page-background");
   let bgPage = useColorAttribute(props.entityID, "theme/card-background");
-  let showPageBackground = !useEntity(
+  let cardBorderHiddenValue = useEntity(
     props.entityID,
     "theme/card-border-hidden",
   )?.data.value;
+  let showPageBackground = !cardBorderHiddenValue;
   let primary = useColorAttribute(props.entityID, "theme/primary");
 
   let highlight1 = useEntity(props.entityID, "theme/highlight-1");
@@ -102,20 +75,22 @@ export function LeafletThemeProvider(props: {
   let accent2 = useColorAttribute(props.entityID, "theme/accent-text");
 
   return (
-    <BaseThemeProvider
-      local={props.local}
-      bgLeaflet={bgLeaflet}
-      bgPage={bgPage}
-      primary={primary}
-      highlight2={highlight2}
-      highlight3={highlight3}
-      highlight1={highlight1?.data.value}
-      accent1={accent1}
-      accent2={accent2}
-      showPageBackground={showPageBackground}
-    >
-      {props.children}
-    </BaseThemeProvider>
+    <CardBorderHiddenContext.Provider value={!!cardBorderHiddenValue}>
+      <BaseThemeProvider
+        local={props.local}
+        bgLeaflet={bgLeaflet}
+        bgPage={bgPage}
+        primary={primary}
+        highlight2={highlight2}
+        highlight3={highlight3}
+        highlight1={highlight1?.data.value}
+        accent1={accent1}
+        accent2={accent2}
+        showPageBackground={showPageBackground}
+      >
+        {props.children}
+      </BaseThemeProvider>
+    </CardBorderHiddenContext.Provider>
   );
 }
 
@@ -339,7 +314,9 @@ export const ThemeBackgroundProvider = (props: {
     return (
       <PublicationBackgroundProvider
         pub_creator={pub?.publications.identity_did || ""}
-        record={pub?.publications.record as PubLeafletPublication.Record}
+        theme={
+          (pub.publications?.record as PubLeafletPublication.Record)?.theme
+        }
       >
         {props.children}
       </PublicationBackgroundProvider>
@@ -365,13 +342,3 @@ export const ThemeBackgroundProvider = (props: {
     </div>
   );
 };
-
-// used to calculate the contrast between page and accent1, accent2, and determin which is higher contrast
-export function getColorContrast(color1: string, color2: string) {
-  ColorSpace.register(sRGB);
-
-  let parsedColor1 = parse(`rgb(${color1})`);
-  let parsedColor2 = parse(`rgb(${color2})`);
-
-  return contrastLstar(parsedColor1, parsedColor2);
-}

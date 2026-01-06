@@ -1,14 +1,13 @@
+"use client";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { theme } from "tailwind.config";
 import { NestedCardThemeProvider } from "./ThemeManager/ThemeProvider";
 import { PopoverArrow } from "./Icons/PopoverArrow";
-import { PopoverOpenContext } from "./Popover";
+import { PopoverOpenContext } from "./Popover/PopoverContext";
 import { useState } from "react";
 
 export const Separator = (props: { classname?: string }) => {
-  return (
-    <div className={`min-h-full border-r border-border ${props.classname}`} />
-  );
+  return <div className={`h-full border-r border-border ${props.classname}`} />;
 };
 
 export const Menu = (props: {

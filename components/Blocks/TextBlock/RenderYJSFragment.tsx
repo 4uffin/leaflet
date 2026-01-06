@@ -3,6 +3,10 @@ import { nodes, marks } from "prosemirror-schema-basic";
 import { CSSProperties, Fragment } from "react";
 import { theme } from "tailwind.config";
 import * as base64 from "base64-js";
+import { didToBlueskyUrl } from "src/utils/mentionUtils";
+import { AtMentionLink } from "components/AtMentionLink";
+import { Delta } from "src/utils/yjsFragmentToString";
+import { ProfilePopover } from "components/ProfilePopover";
 
 type BlockElements = "h1" | "h2" | "h3" | null | "blockquote" | "p";
 export function RenderYJSFragment({
@@ -27,7 +31,7 @@ export function RenderYJSFragment({
         return (
           <BlockWrapper wrapper={wrapper} attrs={attrs}>
             {children.length === 0 ? (
-              <div />
+              <br />
             ) : (
               node.toArray().map((node, index) => {
                 if (node.constructor === XmlText) {
@@ -57,6 +61,47 @@ export function RenderYJSFragment({
                         );
                       })}
                     </Fragment>
+                  );
+                }
+
+                if (
+                  node.constructor === XmlElement &&
+                  node.nodeName === "hard_break"
+                ) {
+                  return <br key={index} />;
+                }
+
+                // Handle didMention inline nodes
+                if (
+                  node.constructor === XmlElement &&
+                  node.nodeName === "didMention"
+                ) {
+                  const did = node.getAttribute("did") || "";
+                  const text = node.getAttribute("text") || "";
+                  return (
+                    <a
+                      href={didToBlueskyUrl(did)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      key={index}
+                      className="mention"
+                    >
+                      {text}
+                    </a>
+                  );
+                }
+
+                // Handle atMention inline nodes
+                if (
+                  node.constructor === XmlElement &&
+                  node.nodeName === "atMention"
+                ) {
+                  const atURI = node.getAttribute("atURI") || "";
+                  const text = node.getAttribute("text") || "";
+                  return (
+                    <AtMentionLink key={index} atURI={atURI}>
+                      {text}
+                    </AtMentionLink>
                   );
                 }
 
@@ -97,19 +142,6 @@ const BlockWrapper = (props: {
   }
 };
 
-export type Delta = {
-  insert: string;
-  attributes?: {
-    strong?: {};
-    code?: {};
-    em?: {};
-    underline?: {};
-    strikethrough?: {};
-    highlight?: { color: string };
-    link?: { href: string };
-  };
-};
-
 function attributesToStyle(d: Delta) {
   let props = {
     style: {},
@@ -138,23 +170,4 @@ function attributesToStyle(d: Delta) {
   }
 
   return props;
-}
-
-export function YJSFragmentToString(
-  node: XmlElement | XmlText | XmlHook,
-): string {
-  if (node.constructor === XmlElement) {
-    return node
-      .toArray()
-      .map((f) => YJSFragmentToString(f))
-      .join("");
-  }
-  if (node.constructor === XmlText) {
-    return (node.toDelta() as Delta[])
-      .map((d) => {
-        return d.insert;
-      })
-      .join("");
-  }
-  return "";
 }

@@ -9,9 +9,21 @@ import sharp from "sharp";
 import { TID } from "@atproto/common";
 import { getIdentityData } from "actions/getIdentityData";
 import { AtpBaseClient, PubLeafletDocument } from "lexicons/api";
-import { createOauthClient } from "src/atproto-oauth";
+import {
+  restoreOAuthSession,
+  OAuthSessionError,
+} from "src/atproto-oauth";
 import { supabaseServerClient } from "supabase/serverClient";
 import { Json } from "supabase/database.types";
+import {
+  getMicroLinkOgImage,
+  getWebpageImage,
+} from "src/utils/getMicroLinkOgImage";
+import { fetchAtprotoBlob } from "app/api/atproto_images/route";
+
+type PublishBskyResult =
+  | { success: true }
+  | { success: false; error: OAuthSessionError };
 
 export async function publishPostToBsky(args: {
   text: string;
@@ -21,36 +33,65 @@ export async function publishPostToBsky(args: {
   document_record: PubLeafletDocument.Record;
   rkey: string;
   facets: AppBskyRichtextFacet.Main[];
-}) {
-  const oauthClient = await createOauthClient();
+}): Promise<PublishBskyResult> {
   let identity = await getIdentityData();
-  if (!identity || !identity.atp_did) return null;
+  if (!identity || !identity.atp_did) {
+    return {
+      success: false,
+      error: {
+        type: "oauth_session_expired",
+        message: "Not authenticated",
+        did: "",
+      },
+    };
+  }
 
-  let credentialSession = await oauthClient.restore(identity.atp_did);
+  const sessionResult = await restoreOAuthSession(identity.atp_did);
+  if (!sessionResult.ok) {
+    return { success: false, error: sessionResult.error };
+  }
+  let credentialSession = sessionResult.value;
   let agent = new AtpBaseClient(
     credentialSession.fetchHandler.bind(credentialSession),
   );
-  let newPostUrl = args.url;
-  let preview_image = await fetch(
-    `https://pro.microlink.io/?url=${newPostUrl}&screenshot=true&viewport.width=1400&viewport.height=733&meta=false&embed=screenshot.url&force=true`,
-    {
-      headers: {
-        "x-api-key": process.env.MICROLINK_API_KEY!,
-      },
-    },
-  );
 
-  let binary = await preview_image.blob();
-  let resized_preview_image = await sharp(await binary.arrayBuffer())
+  // Get image binary - prefer cover image, fall back to screenshot
+  let imageBinary: Blob | null = null;
+
+  if (args.document_record.coverImage) {
+    let cid =
+      (args.document_record.coverImage.ref as unknown as { $link: string })[
+        "$link"
+      ] || args.document_record.coverImage.ref.toString();
+
+    let coverImageResponse = await fetchAtprotoBlob(identity.atp_did, cid);
+    if (coverImageResponse) {
+      imageBinary = await coverImageResponse.blob();
+    }
+  }
+
+  // Fall back to screenshot if no cover image or fetch failed
+  if (!imageBinary) {
+    let preview_image = await getWebpageImage(args.url, {
+      width: 1400,
+      height: 733,
+      noCache: true,
+    });
+    imageBinary = await preview_image.blob();
+  }
+
+  // Resize and upload
+  let resizedImage = await sharp(await imageBinary.arrayBuffer())
     .resize({
       width: 1200,
+      height: 630,
       fit: "cover",
     })
     .webp({ quality: 85 })
     .toBuffer();
 
-  let blob = await agent.com.atproto.repo.uploadBlob(resized_preview_image, {
-    headers: { "Content-Type": binary.type },
+  let blob = await agent.com.atproto.repo.uploadBlob(resizedImage, {
+    headers: { "Content-Type": "image/webp" },
   });
   let bsky = new BskyAgent(credentialSession);
   let post = await bsky.app.bsky.feed.post.create(
@@ -89,5 +130,5 @@ export async function publishPostToBsky(args: {
       data: record as Json,
     })
     .eq("uri", result.uri);
-  return true;
+  return { success: true };
 }

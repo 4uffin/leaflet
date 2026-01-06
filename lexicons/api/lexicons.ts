@@ -1408,7 +1408,7 @@ export const schemaDict = {
         description: 'Record containing a document',
         record: {
           type: 'object',
-          required: ['pages', 'author', 'title', 'publication'],
+          required: ['pages', 'author', 'title'],
           properties: {
             title: {
               type: 'string',
@@ -1435,6 +1435,22 @@ export const schemaDict = {
             author: {
               type: 'string',
               format: 'at-identifier',
+            },
+            theme: {
+              type: 'ref',
+              ref: 'lex:pub.leaflet.publication#theme',
+            },
+            tags: {
+              type: 'array',
+              items: {
+                type: 'string',
+                maxLength: 50,
+              },
+            },
+            coverImage: {
+              type: 'blob',
+              accept: ['image/png', 'image/jpeg', 'image/webp'],
+              maxSize: 1000000,
             },
             pages: {
               type: 'array',
@@ -1861,6 +1877,8 @@ export const schemaDict = {
               type: 'union',
               refs: [
                 'lex:pub.leaflet.richtext.facet#link',
+                'lex:pub.leaflet.richtext.facet#didMention',
+                'lex:pub.leaflet.richtext.facet#atMention',
                 'lex:pub.leaflet.richtext.facet#code',
                 'lex:pub.leaflet.richtext.facet#highlight',
                 'lex:pub.leaflet.richtext.facet#underline',
@@ -1897,6 +1915,28 @@ export const schemaDict = {
         properties: {
           uri: {
             type: 'string',
+          },
+        },
+      },
+      didMention: {
+        type: 'object',
+        description: 'Facet feature for mentioning a did.',
+        required: ['did'],
+        properties: {
+          did: {
+            type: 'string',
+            format: 'did',
+          },
+        },
+      },
+      atMention: {
+        type: 'object',
+        description: 'Facet feature for mentioning an AT URI.',
+        required: ['atURI'],
+        properties: {
+          atURI: {
+            type: 'string',
+            format: 'uri',
           },
         },
       },

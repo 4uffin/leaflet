@@ -32,7 +32,7 @@ export const SubscriptionsContent = (props: {
 
   const { data, error, size, setSize, isValidating } = useSWRInfinite(
     getKey,
-    ([_, cursor]) => getSubscriptions(cursor),
+    ([_, cursor]) => getSubscriptions(null, cursor),
     {
       fallbackData: [
         { subscriptions: props.publications, nextCursor: props.nextCursor },

@@ -16,6 +16,9 @@ import { BackgroundPicker } from "./PubPickers/PubBackgroundPickers";
 import { PubAccentPickers } from "./PubPickers/PubAcccentPickers";
 import { Separator } from "components/Layout";
 import { PubSettingsHeader } from "app/lish/[did]/[publication]/dashboard/PublicationSettings";
+import { ColorToRGB, ColorToRGBA } from "./colorToLexicons";
+import { useToaster } from "components/Toast";
+import { OAuthErrorMessage, isOAuthSessionError } from "components/OAuthError";
 
 export type ImageState = {
   src: string;
@@ -39,7 +42,7 @@ export const PubThemeSetter = (props: {
     theme: localPubTheme,
     setTheme,
     changes,
-  } = useLocalPubTheme(record, showPageBackground);
+  } = useLocalPubTheme(record?.theme, showPageBackground);
   let [image, setImage] = useState<ImageState | null>(
     PubLeafletThemeBackgroundImage.isMain(record?.theme?.backgroundImage)
       ? {
@@ -56,6 +59,7 @@ export const PubThemeSetter = (props: {
 
   let pubBGImage = image?.src || null;
   let leafletBGRepeat = image?.repeat || null;
+  let toaster = useToaster();
 
   return (
     <BaseThemeProvider local {...localPubTheme}>
@@ -79,8 +83,25 @@ export const PubThemeSetter = (props: {
               accentText: ColorToRGB(localPubTheme.accent2),
             },
           });
+
+          if (!result.success) {
+            props.setLoading(false);
+            if (result.error && isOAuthSessionError(result.error)) {
+              toaster({
+                content: <OAuthErrorMessage error={result.error} />,
+                type: "error",
+              });
+            } else {
+              toaster({
+                content: "Failed to update theme",
+                type: "error",
+              });
+            }
+            return;
+          }
+
           mutate((pub) => {
-            if (result?.publication && pub?.publication)
+            if (result.publication && pub?.publication)
               return {
                 ...pub,
                 publication: { ...pub.publication, ...result.publication },
@@ -343,45 +364,3 @@ const SamplePost = (props: {
     </div>
   );
 };
-
-export function ColorToRGBA(color: Color) {
-  if (!color)
-    return {
-      $type: "pub.leaflet.theme.color#rgba" as const,
-      r: 0,
-      g: 0,
-      b: 0,
-      a: 1,
-    };
-  let c = color.toFormat("rgba");
-  const r = c.getChannelValue("red");
-  const g = c.getChannelValue("green");
-  const b = c.getChannelValue("blue");
-  const a = c.getChannelValue("alpha");
-  return {
-    $type: "pub.leaflet.theme.color#rgba" as const,
-    r: Math.round(r),
-    g: Math.round(g),
-    b: Math.round(b),
-    a: Math.round(a * 100),
-  };
-}
-function ColorToRGB(color: Color) {
-  if (!color)
-    return {
-      $type: "pub.leaflet.theme.color#rgb" as const,
-      r: 0,
-      g: 0,
-      b: 0,
-    };
-  let c = color.toFormat("rgb");
-  const r = c.getChannelValue("red");
-  const g = c.getChannelValue("green");
-  const b = c.getChannelValue("blue");
-  return {
-    $type: "pub.leaflet.theme.color#rgb" as const,
-    r: Math.round(r),
-    g: Math.round(g),
-    b: Math.round(b),
-  };
-}

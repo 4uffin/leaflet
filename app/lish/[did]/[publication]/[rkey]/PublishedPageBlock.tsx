@@ -40,7 +40,9 @@ export function PublishedPageLinkBlock(props: {
 }) {
   //switch to use actually state
   let openPages = useOpenPages();
-  let isOpen = openPages.includes(props.pageId);
+  let isOpen = openPages.some(
+    (p) => p.type === "doc" && p.id === props.pageId,
+  );
   return (
     <div
       className={`w-full cursor-pointer
@@ -57,7 +59,10 @@ export function PublishedPageLinkBlock(props: {
         e.preventDefault();
         e.stopPropagation();
 
-        openPage(props.parentPageId, props.pageId);
+        openPage(
+          props.parentPageId ? { type: "doc", id: props.parentPageId } : undefined,
+          { type: "doc", id: props.pageId },
+        );
       }}
     >
       {props.isCanvas ? (
@@ -106,7 +111,7 @@ export function DocLinkBlock(props: {
             <div className="grow">
               {title && (
                 <div
-                  className={`pageBlockOne outline-none resize-none align-top flex gap-2 ${title.$type === "pub.leaflet.blocks.header" ? "font-bold text-base" : ""}`}
+                  className={`pageBlockOne outline-none resize-none align-top gap-2 ${title.$type === "pub.leaflet.blocks.header" ? "font-bold text-base" : ""}`}
                 >
                   <TextBlock
                     facets={title.facets}
@@ -118,7 +123,7 @@ export function DocLinkBlock(props: {
               )}
               {description && (
                 <div
-                  className={`pageBlockLineTwo outline-none resize-none align-top flex  gap-2 ${description.$type === "pub.leaflet.blocks.header" ? "font-bold" : ""}`}
+                  className={`pageBlockLineTwo outline-none resize-none align-top gap-2 ${description.$type === "pub.leaflet.blocks.header" ? "font-bold" : ""}`}
                 >
                   <TextBlock
                     facets={description.facets}
@@ -151,10 +156,9 @@ export function PagePreview(props: {
   let previewRef = useRef<HTMLDivElement | null>(null);
   let { rootEntity } = useReplicache();
   let data = useContext(PostPageContext);
-  let theme = data?.documents_in_publications[0]?.publications
-    ?.record as PubLeafletPublication.Record;
+  let theme = data?.theme;
   let pageWidth = `var(--page-width-unitless)`;
-  let cardBorderHidden = !theme.theme?.showPageBackground;
+  let cardBorderHidden = !theme?.showPageBackground;
   return (
     <div
       ref={previewRef}
@@ -214,9 +218,11 @@ const Interactions = (props: { pageId: string; parentPageId?: string }) => {
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            openPage(props.parentPageId, props.pageId, {
-              scrollIntoView: false,
-            });
+            openPage(
+              props.parentPageId ? { type: "doc", id: props.parentPageId } : undefined,
+              { type: "doc", id: props.pageId },
+              { scrollIntoView: false },
+            );
             if (!drawerOpen || drawer !== "quotes")
               openInteractionDrawer("quotes", document_uri, props.pageId);
             else setInteractionState(document_uri, { drawerOpen: false });
@@ -232,9 +238,11 @@ const Interactions = (props: { pageId: string; parentPageId?: string }) => {
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            openPage(props.parentPageId, props.pageId, {
-              scrollIntoView: false,
-            });
+            openPage(
+              props.parentPageId ? { type: "doc", id: props.parentPageId } : undefined,
+              { type: "doc", id: props.pageId },
+              { scrollIntoView: false },
+            );
             if (!drawerOpen || drawer !== "comments" || pageId !== props.pageId)
               openInteractionDrawer("comments", document_uri, props.pageId);
             else setInteractionState(document_uri, { drawerOpen: false });

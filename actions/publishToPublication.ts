@@ -2,7 +2,10 @@
 
 import * as Y from "yjs";
 import * as base64 from "base64-js";
-import { createOauthClient } from "src/atproto-oauth";
+import {
+  restoreOAuthSession,
+  OAuthSessionError,
+} from "src/atproto-oauth";
 import { getIdentityData } from "actions/getIdentityData";
 import {
   AtpBaseClient,
@@ -32,10 +35,7 @@ import { supabaseServerClient } from "supabase/serverClient";
 import { scanIndexLocal } from "src/replicache/utils";
 import type { Fact } from "src/replicache";
 import type { Attribute } from "src/replicache/attributes";
-import {
-  Delta,
-  YJSFragmentToString,
-} from "components/Blocks/TextBlock/RenderYJSFragment";
+import { Delta, YJSFragmentToString } from "src/utils/yjsFragmentToString";
 import { ids } from "lexicons/api/lexicons";
 import { BlobRef } from "@atproto/lexicon";
 import { AtUri } from "@atproto/syntax";
@@ -44,6 +44,18 @@ import { $Typed, UnicodeString } from "@atproto/api";
 import { List, parseBlocksToList } from "src/utils/parseBlocksToList";
 import { getBlocksWithTypeLocal } from "src/hooks/queries/useBlocks";
 import { Lock } from "src/utils/lock";
+import type { PubLeafletPublication } from "lexicons/api";
+import {
+  ColorToRGB,
+  ColorToRGBA,
+} from "components/ThemeManager/colorToLexicons";
+import { parseColor } from "@react-stately/color";
+import { Notification, pingIdentityToUpdateNotification } from "src/notifications";
+import { v7 } from "uuid";
+
+type PublishResult =
+  | { success: true; rkey: string; record: PubLeafletDocument.Record }
+  | { success: false; error: OAuthSessionError };
 
 export async function publishToPublication({
   root_entity,
@@ -51,35 +63,84 @@ export async function publishToPublication({
   leaflet_id,
   title,
   description,
+  tags,
+  cover_image,
+  entitiesToDelete,
 }: {
   root_entity: string;
-  publication_uri: string;
+  publication_uri?: string;
   leaflet_id: string;
   title?: string;
   description?: string;
-}) {
-  const oauthClient = await createOauthClient();
+  tags?: string[];
+  cover_image?: string | null;
+  entitiesToDelete?: string[];
+}): Promise<PublishResult> {
   let identity = await getIdentityData();
-  if (!identity || !identity.atp_did) throw new Error("No Identity");
+  if (!identity || !identity.atp_did) {
+    return {
+      success: false,
+      error: {
+        type: "oauth_session_expired",
+        message: "Not authenticated",
+        did: "",
+      },
+    };
+  }
 
-  let credentialSession = await oauthClient.restore(identity.atp_did);
+  const sessionResult = await restoreOAuthSession(identity.atp_did);
+  if (!sessionResult.ok) {
+    return { success: false, error: sessionResult.error };
+  }
+  let credentialSession = sessionResult.value;
   let agent = new AtpBaseClient(
     credentialSession.fetchHandler.bind(credentialSession),
   );
-  let { data: draft } = await supabaseServerClient
-    .from("leaflets_in_publications")
-    .select("*, publications(*), documents(*)")
-    .eq("publication", publication_uri)
-    .eq("leaflet", leaflet_id)
-    .single();
-  if (!draft || identity.atp_did !== draft?.publications?.identity_did)
-    throw new Error("No draft or not publisher");
+
+  // Check if we're publishing to a publication or standalone
+  let draft: any = null;
+  let existingDocUri: string | null = null;
+
+  if (publication_uri) {
+    // Publishing to a publication - use leaflets_in_publications
+    let { data, error } = await supabaseServerClient
+      .from("publications")
+      .select("*, leaflets_in_publications(*, documents(*))")
+      .eq("uri", publication_uri)
+      .eq("leaflets_in_publications.leaflet", leaflet_id)
+      .single();
+    console.log(error);
+
+    if (!data || identity.atp_did !== data?.identity_did)
+      throw new Error("No draft or not publisher");
+    draft = data.leaflets_in_publications[0];
+    existingDocUri = draft?.doc;
+  } else {
+    // Publishing standalone - use leaflets_to_documents
+    let { data } = await supabaseServerClient
+      .from("leaflets_to_documents")
+      .select("*, documents(*)")
+      .eq("leaflet", leaflet_id)
+      .single();
+    draft = data;
+    existingDocUri = draft?.document;
+  }
+
+  // Heuristic: Remove title entities if this is the first time publishing
+  // (when coming from a standalone leaflet with entitiesToDelete passed in)
+  if (entitiesToDelete && entitiesToDelete.length > 0 && !existingDocUri) {
+    await supabaseServerClient
+      .from("entities")
+      .delete()
+      .in("id", entitiesToDelete);
+  }
+
   let { data } = await supabaseServerClient.rpc("get_facts", {
     root: root_entity,
   });
   let facts = (data as unknown as Fact<Attribute>[]) || [];
 
-  let { firstPageBlocks, pages } = await processBlocksToPages(
+  let { pages } = await processBlocksToPages(
     facts,
     agent,
     root_entity,
@@ -88,37 +149,60 @@ export async function publishToPublication({
 
   let existingRecord =
     (draft?.documents?.data as PubLeafletDocument.Record | undefined) || {};
+
+  // Extract theme for standalone documents (not for publications)
+  let theme: PubLeafletPublication.Theme | undefined;
+  if (!publication_uri) {
+    theme = await extractThemeFromFacts(facts, root_entity, agent);
+  }
+
+  // Upload cover image if provided
+  let coverImageBlob: BlobRef | undefined;
+  if (cover_image) {
+    let scan = scanIndexLocal(facts);
+    let [imageData] = scan.eav(cover_image, "block/image");
+    if (imageData) {
+      let imageResponse = await fetch(imageData.data.src);
+      if (imageResponse.status === 200) {
+        let binary = await imageResponse.blob();
+        let blob = await agent.com.atproto.repo.uploadBlob(binary, {
+          headers: { "Content-Type": binary.type },
+        });
+        coverImageBlob = blob.data.blob;
+      }
+    }
+  }
+
   let record: PubLeafletDocument.Record = {
-    $type: "pub.leaflet.document",
-    author: credentialSession.did!,
-    publication: publication_uri,
     publishedAt: new Date().toISOString(),
     ...existingRecord,
+    $type: "pub.leaflet.document",
+    author: credentialSession.did!,
+    ...(publication_uri && { publication: publication_uri }),
+    ...(theme && { theme }),
     title: title || "Untitled",
     description: description || "",
-    pages: [
-      {
-        $type: "pub.leaflet.pages.linearDocument",
-        blocks: firstPageBlocks,
-      },
-      ...pages.map((p) => {
-        if (p.type === "canvas") {
-          return {
-            $type: "pub.leaflet.pages.canvas" as const,
-            id: p.id,
-            blocks: p.blocks as PubLeafletPagesCanvas.Block[],
-          };
-        } else {
-          return {
-            $type: "pub.leaflet.pages.linearDocument" as const,
-            id: p.id,
-            blocks: p.blocks as PubLeafletPagesLinearDocument.Block[],
-          };
-        }
-      }),
-    ],
+    ...(tags !== undefined && { tags }), // Include tags if provided (even if empty array to clear tags)
+    ...(coverImageBlob && { coverImage: coverImageBlob }), // Include cover image if uploaded
+    pages: pages.map((p) => {
+      if (p.type === "canvas") {
+        return {
+          $type: "pub.leaflet.pages.canvas" as const,
+          id: p.id,
+          blocks: p.blocks as PubLeafletPagesCanvas.Block[],
+        };
+      } else {
+        return {
+          $type: "pub.leaflet.pages.linearDocument" as const,
+          id: p.id,
+          blocks: p.blocks as PubLeafletPagesLinearDocument.Block[],
+        };
+      }
+    }),
   };
-  let rkey = draft?.doc ? new AtUri(draft.doc).rkey : TID.nextStr();
+
+  // Keep the same rkey if updating an existing document
+  let rkey = existingDocUri ? new AtUri(existingDocUri).rkey : TID.nextStr();
   let { data: result } = await agent.com.atproto.repo.putRecord({
     rkey,
     repo: credentialSession.did!,
@@ -127,26 +211,52 @@ export async function publishToPublication({
     validate: false, //TODO publish the lexicon so we can validate!
   });
 
+  // Optimistically create database entries
   await supabaseServerClient.from("documents").upsert({
     uri: result.uri,
     data: record as Json,
   });
-  await Promise.all([
-    //Optimistically put these in!
-    supabaseServerClient.from("documents_in_publications").upsert({
-      publication: record.publication,
-      document: result.uri,
-    }),
-    supabaseServerClient
-      .from("leaflets_in_publications")
-      .update({
-        doc: result.uri,
-      })
-      .eq("leaflet", leaflet_id)
-      .eq("publication", publication_uri),
-  ]);
 
-  return { rkey, record: JSON.parse(JSON.stringify(record)) };
+  if (publication_uri) {
+    // Publishing to a publication - update both tables
+    await Promise.all([
+      supabaseServerClient.from("documents_in_publications").upsert({
+        publication: publication_uri,
+        document: result.uri,
+      }),
+      supabaseServerClient.from("leaflets_in_publications").upsert({
+        doc: result.uri,
+        leaflet: leaflet_id,
+        publication: publication_uri,
+        title: title,
+        description: description,
+      }),
+    ]);
+  } else {
+    // Publishing standalone - update leaflets_to_documents
+    await supabaseServerClient.from("leaflets_to_documents").upsert({
+      leaflet: leaflet_id,
+      document: result.uri,
+      title: title || "Untitled",
+      description: description || "",
+    });
+
+    // Heuristic: Remove title entities if this is the first time publishing standalone
+    // (when entitiesToDelete is provided and there's no existing document)
+    if (entitiesToDelete && entitiesToDelete.length > 0 && !existingDocUri) {
+      await supabaseServerClient
+        .from("entities")
+        .delete()
+        .in("id", entitiesToDelete);
+    }
+  }
+
+  // Create notifications for mentions (only on first publish)
+  if (!existingDocUri) {
+    await createMentionNotifications(result.uri, record, credentialSession.did!);
+  }
+
+  return { success: true, rkey, record: JSON.parse(JSON.stringify(record)) };
 }
 
 async function processBlocksToPages(
@@ -169,9 +279,30 @@ async function processBlocksToPages(
 
   let firstEntity = scan.eav(root_entity, "root/page")?.[0];
   if (!firstEntity) throw new Error("No root page");
-  let blocks = getBlocksWithTypeLocal(facts, firstEntity?.data.value);
-  let b = await blocksToRecord(blocks, did);
-  return { firstPageBlocks: b, pages };
+
+  // Check if the first page is a canvas or linear document
+  let [pageType] = scan.eav(firstEntity.data.value, "page/type");
+
+  if (pageType?.data.value === "canvas") {
+    // First page is a canvas
+    let canvasBlocks = await canvasBlocksToRecord(firstEntity.data.value, did);
+    pages.unshift({
+      id: firstEntity.data.value,
+      blocks: canvasBlocks,
+      type: "canvas",
+    });
+  } else {
+    // First page is a linear document
+    let blocks = getBlocksWithTypeLocal(facts, firstEntity?.data.value);
+    let b = await blocksToRecord(blocks, did);
+    pages.unshift({
+      id: firstEntity.data.value,
+      blocks: b,
+      type: "doc",
+    });
+  }
+
+  return { pages };
 
   async function uploadImage(src: string) {
     let data = await fetch(src);
@@ -213,9 +344,9 @@ async function processBlocksToPages(
             if (!b) return [];
             let block: PubLeafletPagesLinearDocument.Block = {
               $type: "pub.leaflet.pages.linearDocument#block",
-              alignment,
               block: b,
             };
+            if (alignment) block.alignment = alignment;
             return [block];
           } else {
             let block: PubLeafletPagesLinearDocument.Block = {
@@ -257,7 +388,7 @@ async function processBlocksToPages(
       Y.applyUpdate(doc, update);
       let nodes = doc.getXmlElement("prosemirror").toArray();
       let stringValue = YJSFragmentToString(nodes[0]);
-      let facets = YJSFragmentToFacets(nodes[0]);
+      let { facets } = YJSFragmentToFacets(nodes[0]);
       return [stringValue, facets] as const;
     };
     if (b.type === "card") {
@@ -313,7 +444,7 @@ async function processBlocksToPages(
       let [stringValue, facets] = getBlockContent(b.value);
       let block: $Typed<PubLeafletBlocksHeader.Main> = {
         $type: "pub.leaflet.blocks.header",
-        level: headingLevel?.data.value || 1,
+        level: Math.floor(headingLevel?.data.value || 1),
         plaintext: stringValue,
         facets,
       };
@@ -346,7 +477,7 @@ async function processBlocksToPages(
       let block: $Typed<PubLeafletBlocksIframe.Main> = {
         $type: "pub.leaflet.blocks.iframe",
         url: url.data.value,
-        height: height?.data.value || 600,
+        height: Math.floor(height?.data.value || 600),
       };
       return block;
     }
@@ -360,8 +491,8 @@ async function processBlocksToPages(
         $type: "pub.leaflet.blocks.image",
         image: blobref,
         aspectRatio: {
-          height: image.data.height,
-          width: image.data.width,
+          height: Math.floor(image.data.height),
+          width: Math.floor(image.data.width),
         },
         alt: altText ? altText.data.value : undefined,
       };
@@ -518,17 +649,67 @@ async function processBlocksToPages(
 
 function YJSFragmentToFacets(
   node: Y.XmlElement | Y.XmlText | Y.XmlHook,
-): PubLeafletRichtextFacet.Main[] {
+  byteOffset: number = 0,
+): { facets: PubLeafletRichtextFacet.Main[]; byteLength: number } {
   if (node.constructor === Y.XmlElement) {
-    return node
-      .toArray()
-      .map((f) => YJSFragmentToFacets(f))
-      .flat();
+    // Handle inline mention nodes
+    if (node.nodeName === "didMention") {
+      const text = node.getAttribute("text") || "";
+      const unicodestring = new UnicodeString(text);
+      const facet: PubLeafletRichtextFacet.Main = {
+        index: {
+          byteStart: byteOffset,
+          byteEnd: byteOffset + unicodestring.length,
+        },
+        features: [
+          {
+            $type: "pub.leaflet.richtext.facet#didMention",
+            did: node.getAttribute("did"),
+          },
+        ],
+      };
+      return { facets: [facet], byteLength: unicodestring.length };
+    }
+
+    if (node.nodeName === "atMention") {
+      const text = node.getAttribute("text") || "";
+      const unicodestring = new UnicodeString(text);
+      const facet: PubLeafletRichtextFacet.Main = {
+        index: {
+          byteStart: byteOffset,
+          byteEnd: byteOffset + unicodestring.length,
+        },
+        features: [
+          {
+            $type: "pub.leaflet.richtext.facet#atMention",
+            atURI: node.getAttribute("atURI"),
+          },
+        ],
+      };
+      return { facets: [facet], byteLength: unicodestring.length };
+    }
+
+    if (node.nodeName === "hard_break") {
+      const unicodestring = new UnicodeString("\n");
+      return { facets: [], byteLength: unicodestring.length };
+    }
+
+    // For other elements (like paragraph), process children
+    let allFacets: PubLeafletRichtextFacet.Main[] = [];
+    let currentOffset = byteOffset;
+    for (const child of node.toArray()) {
+      const result = YJSFragmentToFacets(child, currentOffset);
+      allFacets.push(...result.facets);
+      currentOffset += result.byteLength;
+    }
+    return { facets: allFacets, byteLength: currentOffset - byteOffset };
   }
+
   if (node.constructor === Y.XmlText) {
     let facets: PubLeafletRichtextFacet.Main[] = [];
     let delta = node.toDelta() as Delta[];
-    let byteStart = 0;
+    let byteStart = byteOffset;
+    let totalLength = 0;
     for (let d of delta) {
       let unicodestring = new UnicodeString(d.insert);
       let facet: PubLeafletRichtextFacet.Main = {
@@ -561,10 +742,11 @@ function YJSFragmentToFacets(
         });
       if (facet.features.length > 0) facets.push(facet);
       byteStart += unicodestring.length;
+      totalLength += unicodestring.length;
     }
-    return facets;
+    return { facets, byteLength: totalLength };
   }
-  return [];
+  return { facets: [], byteLength: 0 };
 }
 
 type ExcludeString<T> = T extends string
@@ -572,3 +754,187 @@ type ExcludeString<T> = T extends string
     ? never
     : T /* maybe literal, not the whole `string` */
   : T; /* not a string */
+
+async function extractThemeFromFacts(
+  facts: Fact<any>[],
+  root_entity: string,
+  agent: AtpBaseClient,
+): Promise<PubLeafletPublication.Theme | undefined> {
+  let scan = scanIndexLocal(facts);
+  let pageBackground = scan.eav(root_entity, "theme/page-background")?.[0]?.data
+    .value;
+  let cardBackground = scan.eav(root_entity, "theme/card-background")?.[0]?.data
+    .value;
+  let primary = scan.eav(root_entity, "theme/primary")?.[0]?.data.value;
+  let accentBackground = scan.eav(root_entity, "theme/accent-background")?.[0]
+    ?.data.value;
+  let accentText = scan.eav(root_entity, "theme/accent-text")?.[0]?.data.value;
+  let showPageBackground = !scan.eav(
+    root_entity,
+    "theme/card-border-hidden",
+  )?.[0]?.data.value;
+  let backgroundImage = scan.eav(root_entity, "theme/background-image")?.[0];
+  let backgroundImageRepeat = scan.eav(
+    root_entity,
+    "theme/background-image-repeat",
+  )?.[0];
+
+  let theme: PubLeafletPublication.Theme = {
+    showPageBackground: showPageBackground ?? true,
+  };
+
+  if (pageBackground)
+    theme.backgroundColor = ColorToRGBA(parseColor(`hsba(${pageBackground})`));
+  if (cardBackground)
+    theme.pageBackground = ColorToRGBA(parseColor(`hsba(${cardBackground})`));
+  if (primary) theme.primary = ColorToRGB(parseColor(`hsba(${primary})`));
+  if (accentBackground)
+    theme.accentBackground = ColorToRGB(
+      parseColor(`hsba(${accentBackground})`),
+    );
+  if (accentText)
+    theme.accentText = ColorToRGB(parseColor(`hsba(${accentText})`));
+
+  // Upload background image if present
+  if (backgroundImage?.data) {
+    let imageData = await fetch(backgroundImage.data.src);
+    if (imageData.status === 200) {
+      let binary = await imageData.blob();
+      let blob = await agent.com.atproto.repo.uploadBlob(binary, {
+        headers: { "Content-Type": binary.type },
+      });
+
+      theme.backgroundImage = {
+        $type: "pub.leaflet.theme.backgroundImage",
+        image: blob.data.blob,
+        repeat: backgroundImageRepeat?.data.value ? true : false,
+        ...(backgroundImageRepeat?.data.value && {
+          width: Math.floor(backgroundImageRepeat.data.value),
+        }),
+      };
+    }
+  }
+
+  // Only return theme if at least one property is set
+  if (Object.keys(theme).length > 1 || theme.showPageBackground !== true) {
+    return theme;
+  }
+
+  return undefined;
+}
+
+/**
+ * Extract mentions from a published document and create notifications
+ */
+async function createMentionNotifications(
+  documentUri: string,
+  record: PubLeafletDocument.Record,
+  authorDid: string,
+) {
+  const mentionedDids = new Set<string>();
+  const mentionedPublications = new Map<string, string>(); // Map of DID -> publication URI
+  const mentionedDocuments = new Map<string, string>(); // Map of DID -> document URI
+
+  // Extract mentions from all text blocks in all pages
+  for (const page of record.pages) {
+    if (page.$type === "pub.leaflet.pages.linearDocument") {
+      const linearPage = page as PubLeafletPagesLinearDocument.Main;
+      for (const blockWrapper of linearPage.blocks) {
+        const block = blockWrapper.block;
+        if (block.$type === "pub.leaflet.blocks.text") {
+          const textBlock = block as PubLeafletBlocksText.Main;
+          if (textBlock.facets) {
+            for (const facet of textBlock.facets) {
+              for (const feature of facet.features) {
+                // Check for DID mentions
+                if (PubLeafletRichtextFacet.isDidMention(feature)) {
+                  if (feature.did !== authorDid) {
+                    mentionedDids.add(feature.did);
+                  }
+                }
+                // Check for AT URI mentions (publications and documents)
+                if (PubLeafletRichtextFacet.isAtMention(feature)) {
+                  const uri = new AtUri(feature.atURI);
+
+                  if (uri.collection === "pub.leaflet.publication") {
+                    // Get the publication owner's DID
+                    const { data: publication } = await supabaseServerClient
+                      .from("publications")
+                      .select("identity_did")
+                      .eq("uri", feature.atURI)
+                      .single();
+
+                    if (publication && publication.identity_did !== authorDid) {
+                      mentionedPublications.set(publication.identity_did, feature.atURI);
+                    }
+                  } else if (uri.collection === "pub.leaflet.document") {
+                    // Get the document owner's DID
+                    const { data: document } = await supabaseServerClient
+                      .from("documents")
+                      .select("uri, data")
+                      .eq("uri", feature.atURI)
+                      .single();
+
+                    if (document) {
+                      const docRecord = document.data as PubLeafletDocument.Record;
+                      if (docRecord.author !== authorDid) {
+                        mentionedDocuments.set(docRecord.author, feature.atURI);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Create notifications for DID mentions
+  for (const did of mentionedDids) {
+    const notification: Notification = {
+      id: v7(),
+      recipient: did,
+      data: {
+        type: "mention",
+        document_uri: documentUri,
+        mention_type: "did",
+      },
+    };
+    await supabaseServerClient.from("notifications").insert(notification);
+    await pingIdentityToUpdateNotification(did);
+  }
+
+  // Create notifications for publication mentions
+  for (const [recipientDid, publicationUri] of mentionedPublications) {
+    const notification: Notification = {
+      id: v7(),
+      recipient: recipientDid,
+      data: {
+        type: "mention",
+        document_uri: documentUri,
+        mention_type: "publication",
+        mentioned_uri: publicationUri,
+      },
+    };
+    await supabaseServerClient.from("notifications").insert(notification);
+    await pingIdentityToUpdateNotification(recipientDid);
+  }
+
+  // Create notifications for document mentions
+  for (const [recipientDid, mentionedDocUri] of mentionedDocuments) {
+    const notification: Notification = {
+      id: v7(),
+      recipient: recipientDid,
+      data: {
+        type: "mention",
+        document_uri: documentUri,
+        mention_type: "document",
+        mentioned_uri: mentionedDocUri,
+      },
+    };
+    await supabaseServerClient.from("notifications").insert(notification);
+    await pingIdentityToUpdateNotification(recipientDid);
+  }
+}

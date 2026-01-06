@@ -1,51 +1,66 @@
 import { MentionTiny } from "components/Icons/MentionTiny";
 import { ContentLayout, Notification } from "./Notification";
+import { HydratedMentionNotification } from "src/notifications";
+import { PubLeafletDocument, PubLeafletPublication } from "lexicons/api";
+import { Agent, AtUri } from "@atproto/api";
 
-export const DummyPostMentionNotification = (props: {}) => {
+export const MentionNotification = (props: HydratedMentionNotification) => {
+  const docRecord = props.document.data as PubLeafletDocument.Record;
+  const pubRecord = props.document.documents_in_publications?.[0]?.publications
+    ?.record as PubLeafletPublication.Record | undefined;
+  const docUri = new AtUri(props.document.uri);
+  const rkey = docUri.rkey;
+  const did = docUri.host;
+
+  const href = pubRecord
+    ? `https://${pubRecord.base_path}/${rkey}`
+    : `/p/${did}/${rkey}`;
+
+  let actionText: React.ReactNode;
+  let mentionedItemName: string | undefined;
+  let mentionedDocRecord = props.mentionedDocument
+    ?.data as PubLeafletDocument.Record;
+
+  const mentioner = props.documentCreatorHandle
+    ? `@${props.documentCreatorHandle}`
+    : "Someone";
+
+  if (props.mention_type === "did") {
+    actionText = <>{mentioner} mentioned you</>;
+  } else if (
+    props.mention_type === "publication" &&
+    props.mentionedPublication
+  ) {
+    const mentionedPubRecord = props.mentionedPublication
+      .record as PubLeafletPublication.Record;
+    mentionedItemName = mentionedPubRecord.name;
+    actionText = (
+      <>
+        {mentioner} mentioned your publication{" "}
+        <span className="italic">{mentionedItemName}</span>
+      </>
+    );
+  } else if (props.mention_type === "document" && props.mentionedDocument) {
+    mentionedItemName = mentionedDocRecord.title;
+    actionText = (
+      <>
+        {mentioner} mentioned your post{" "}
+        <span className="italic">{mentionedItemName}</span>
+      </>
+    );
+  } else {
+    actionText = <>{mentioner} mentioned you</>;
+  }
+
   return (
     <Notification
-      timestamp={""}
-      href="/"
+      timestamp={props.created_at}
+      href={href}
       icon={<MentionTiny />}
-      actionText={<>celine mentioned your post</>}
+      actionText={actionText}
       content={
-        <ContentLayout
-          postTitle={"Post Title Here"}
-          pubRecord={{ name: "My Publication" } as any}
-        >
-          I'm just gonna put the description here. The surrounding context is
-          just sort of a pain to figure out
-          <div className="border border-border-light rounded-md p-1 my-1 text-xs text-secondary">
-            <div className="font-bold">Title of the Mentioned Post</div>
-            <div className="text-tertiary">
-              And here is the description that follows it
-            </div>
-          </div>
-        </ContentLayout>
-      }
-    />
-  );
-};
-
-export const DummyUserMentionNotification = (props: {
-  cardBorderHidden: boolean;
-}) => {
-  return (
-    <Notification
-      timestamp={""}
-      href="/"
-      icon={<MentionTiny />}
-      actionText={<>celine mentioned you</>}
-      content={
-        <ContentLayout
-          postTitle={"Post Title Here"}
-          pubRecord={{ name: "My Publication" } as any}
-        >
-          <div>
-            ...llo this is the content of a post or whatever here it comes{" "}
-            <span className="text-accent-contrast">@celine </span> and here it
-            was! ooooh heck yeah the high is unre...
-          </div>
+        <ContentLayout postTitle={docRecord.title} pubRecord={pubRecord}>
+          {docRecord.description && docRecord.description}
         </ContentLayout>
       }
     />
